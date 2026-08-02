@@ -535,6 +535,73 @@ test_backend_validate_spawn_accepts_orca() {
   pass "fm_backend_validate_spawn: all implemented lifecycle backends are spawn-supported"
 }
 
+# Real Orca worktree ids are <repoId>::<absolute-worktree-path> (see
+# bin/backends/orca.sh's fm_backend_orca_worktree_create), so : and / are
+# structural, not malformed. This case pins the composite shape so a future
+# tightening of the endpoint atom validator cannot silently re-brick Orca
+# teardown paths.
+test_backend_validate_task_endpoint_accepts_orca_composite_worktree_id() {
+  local dir=$TMP_ROOT/validate-orca-composite
+  mkdir -p "$dir"
+  local id=portal-scout
+  local meta=$dir/$id.meta
+  cat > "$meta" <<'META'
+window=fm-portal-scout
+endpoint_task_id=portal-scout
+worktree=/home/tester/orca/workspaces/fleet_tracker/fm-portal-scout
+project=/home/tester/dev/firstmate/projects/fleet_tracker
+harness=claude
+kind=scout
+backend=orca
+orca_worktree_id=550e1912-709b-473f-89ce-adf576494721::/home/tester/orca/workspaces/fleet_tracker/fm-portal-scout
+terminal=term_96648849-23be-4636-bf42-12f8ade28584
+META
+  local out
+  # Also assert that a same-process call sets the validated-backend output
+  # variable, since the fm-teardown/fm-send call chains depend on it.
+  FM_BACKEND_VALIDATED_BACKEND=
+  fm_backend_validate_task_endpoint "$meta" "$id" >/dev/null 2>&1 \
+    || {
+      out=$(fm_backend_validate_task_endpoint "$meta" "$id" 2>&1)
+      fail "fm_backend_validate_task_endpoint should accept a realistic Orca composite worktree id, got: $out"
+    }
+  [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ] \
+    || fail "fm_backend_validate_task_endpoint should set FM_BACKEND_VALIDATED_BACKEND=orca, got: $FM_BACKEND_VALIDATED_BACKEND"
+  pass "fm_backend_validate_task_endpoint: accepts real Orca <repoId>::<worktree-path> composite ids"
+}
+
+# The Orca worktree id validator must still refuse control characters,
+# whitespace, and shell/glob metacharacters that could poison downstream
+# `orca worktree rm --worktree id:<value>` invocations.
+test_backend_validate_task_endpoint_refuses_dangerous_orca_worktree_id() {
+  local dir=$TMP_ROOT/validate-orca-dangerous
+  mkdir -p "$dir"
+  local id=portal-scout
+  local meta_template out bad
+  meta_template=$(cat <<'META'
+window=fm-portal-scout
+endpoint_task_id=portal-scout
+worktree=/home/tester/orca/workspaces/fleet_tracker/fm-portal-scout
+project=/home/tester/dev/firstmate/projects/fleet_tracker
+harness=claude
+kind=scout
+backend=orca
+terminal=term_96648849-23be-4636-bf42-12f8ade28584
+META
+)
+  local i=0
+  for bad in 'has space::/path' 'has;semicolon::/path' 'has$dollar::/path' 'has`backtick::/path' 'has*star::/path'; do
+    i=$((i + 1))
+    local meta=$dir/case-$i.meta
+    { printf '%s\n' "$meta_template"; printf 'orca_worktree_id=%s\n' "$bad"; } > "$meta"
+    out=$(fm_backend_validate_task_endpoint "$meta" "$id" 2>&1) \
+      && fail "fm_backend_validate_task_endpoint should refuse dangerous orca_worktree_id '$bad'"
+    assert_contains "$out" "malformed or inconsistent" \
+      "expected refusal to name the malformed atom for '$bad'"
+  done
+  pass "fm_backend_validate_task_endpoint: orca worktree id validator still refuses whitespace and shell metacharacters"
+}
+
 test_meta_get_and_backend_of_meta() {
   local meta=$TMP_ROOT/meta-get.meta
   fm_write_meta "$meta" "window=firstmate:fm-x1" "harness=claude"
@@ -1148,6 +1215,8 @@ test_backend_name_explicit_beats_detection
 test_backend_validate_refuses_unknown
 test_backend_source_shell_portable
 test_backend_validate_spawn_accepts_orca
+test_backend_validate_task_endpoint_accepts_orca_composite_worktree_id
+test_backend_validate_task_endpoint_refuses_dangerous_orca_worktree_id
 test_meta_get_and_backend_of_meta
 test_resolve_selector_three_forms
 test_backend_of_selector_matches_explicit_target_meta
